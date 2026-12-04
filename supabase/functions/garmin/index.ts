@@ -58,7 +58,10 @@ async function linkOf(uid: string): Promise<Link | null> {
 }
 async function newToken(apiKey: string): Promise<{ token: string; expires: string } | { error: number }> {
   const r = await fetch(GARMIN + TOKEN_PATH, { method: "POST", headers: { Accept: "*/*", Authorization: "ApiKey " + apiKey } });
-  if (!r.ok) return { error: r.status };
+  if (!r.ok) {
+    console.error("Garmin token", r.status, (await r.text().catch(() => "")).slice(0, 300).replace(/[A-Za-z0-9_-]{40,}/g, "…"));
+    return { error: r.status };
+  }
   const token = (await r.text()).trim();
   let expires = new Date(Date.now() + 23 * 3600000).toISOString();
   try { const exp = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).exp; if (exp) expires = new Date(exp * 1000).toISOString(); } catch (_) { /* keep 23 h */ }
@@ -120,8 +123,12 @@ Deno.serve(async (req) => {
   let bearer = link.access_token || "";
   if (!bearer || !link.token_expires_at || Date.parse(link.token_expires_at) - Date.now() < 3600000) {
     const t = await newToken(link.api_key);
-    if ("error" in t) return fail(t.error === 401 || t.error === 403 ? 410 : 502, t.error === 401 || t.error === 403
-      ? "Garmin no longer accepts your key; it may have expired. Make a new one in Garmin Connect and add it again." : "Garmin could not be reached. Try again later.");
+    if ("error" in t) {
+      const refused = [400, 401, 403, 404].includes(t.error);
+      return fail(refused ? 410 : t.error === 429 ? 503 : 502, refused
+        ? "Garmin no longer accepts your key (" + t.error + "); it may have expired or been deleted. Make a new one in Garmin Connect and add it again."
+        : t.error === 429 ? "Garmin is limiting requests right now. Try again in an hour." : "Garmin could not be reached (" + t.error + "). Try again later.");
+    }
     bearer = t.token;
     await fetch(URL_BASE + "/rest/v1/garmin_links?user_id=eq." + uid, { method: "PATCH", headers: admin({ Prefer: "return=minimal" }), body: JSON.stringify({ access_token: t.token, token_expires_at: t.expires }) });
   }
