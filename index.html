@@ -1184,6 +1184,16 @@ var Garmin = (function () {
     return Cloud.call('/functions/v1/garmin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       .then(function (r) { return r.json(); });
   }
+  /* Days to ask for: at least min, and back to the last day the diary has anything from Garmin,
+     so a gap while Garmin was unreachable fills in. Garmin allows 31 days at a time. */
+  function catchUp(min) {
+    var last = '';
+    [state.steps, state.sleeps, state.activities].forEach(function (list) {
+      (list || []).forEach(function (e) { if (e.source === 'garmin' && e.localDate > last) last = e.localDate; });
+    });
+    var since = last ? Math.round((parseIso(todayIso()) - parseIso(last)) / 86400000) + 1 : 0;
+    return Math.min(31, Math.max(min, since));
+  }
   function removedIds() { try { return JSON.parse(getSetting('garmin.removed') || '[]'); } catch (e) { return []; } }
   /* Adds what Garmin returned. Entries typed in by hand are kept; Garmin's own entries are updated. */
   function merge(data) {
@@ -1240,18 +1250,18 @@ var Garmin = (function () {
     connect: function (key) {
       return call({ action: 'connect', apiKey: key }).then(function () {
         setSetting(KEYS.GARMIN, '1'); setSetting(KEYS.STEPS, '1'); commit();
-        return sync(14, true);
+        return sync(catchUp(14), true);
       });
     },
     disconnect: function () {
       return call({ action: 'disconnect' }).catch(function () {}).then(function () { setSetting(KEYS.GARMIN, '0'); lsSet('ld.garminAt', 0); commit(); });
     },
-    syncNow: function () { return sync(7, true); },
+    syncNow: function () { return sync(catchUp(7), true); },
     /* On opening the app: catch up on the last three days, at most every two hours. */
     maybe: function () {
       if (!isOn(KEYS.GARMIN) || !Cloud.approved()) return;
       var at = lsGet('ld.garminAt', 0);
-      if (Date.now() - at > 2 * 3600000) sync(at ? 3 : 14, false);
+      if (Date.now() - at > 2 * 3600000) sync(catchUp(at ? 3 : 14), false);
     },
     rememberRemoved: function (a) {
       if (!a || !a.garminId) return;
@@ -1813,7 +1823,7 @@ function viewTrackers() {
     '</section>';
 
   html += '<p class="cap">Your diary is stored on this device' + (Cloud.signedIn() ? ' and in your online account' : '') +
-    '. Version 0.13.4.</p>';
+    '. Version 0.13.5.</p>';
   return html + '</main>';
 }
 function accountCard() {
