@@ -1180,10 +1180,36 @@ var Estimates = (function () {
 /* Garmin sync: the "garmin" server function holds the personal API key and reads Garmin Connect. */
 var Garmin = (function () {
   var busy = false, lastError = '';
-  function call(body) {
-    return Cloud.call('/functions/v1/garmin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      .then(function (r) { return r.json(); });
+  var DOWN = 'Garmin is having problems on their side, so syncing is paused. The diary tries again every few hours and catches up afterwards.';
+  /* Since 4 Dec 2026 Garmin's token service refuses some cloud addresses, while the US East
+     region still works. Calls go there first, then the other regions in turn; the one that
+     worked is remembered. '' is the nearest region (Supabase's default). */
+  var REGIONS = ['us-east-1', 'us-west-2', ''];
+  function regionOrder() {
+    var pref = lsGet('ld.garminRegion', 'us-east-1');
+    return [pref].concat(REGIONS.filter(function (r) { return r !== pref; }));
   }
+  function call(body, isLast) {
+    var order = regionOrder();
+    function attempt(i) {
+      var region = order[i], last = i === order.length - 1;
+      var payload = isLast && last ? Object.assign({}, body, isLast) : body;
+      return Cloud.call('/functions/v1/garmin' + (region ? '?forceFunctionRegion=' + region : ''),
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+        .then(function (r) { return r.json(); })
+        .then(function (data) { if (!data.garminDown) lsSet('ld.garminRegion', region); return data; }, function (e) {
+          if (e.code === 'garmin_down' && !last) return attempt(i + 1);
+          throw e;
+        });
+    }
+    return attempt(0);
+  }
+  function isDown() { return Date.now() - lsGet('ld.garminDown', 0) < 6 * 3600000; }
+  function markDown(byUser) {
+    lsSet('ld.garminDown', Date.now()); lastError = '';
+    if (byUser || !lsGet('ld.garminDownShown', false)) { toast('Garmin is having problems on their side'); lsSet('ld.garminDownShown', true); }
+  }
+  function markUp() { lsSet('ld.garminDown', 0); lsSet('ld.garminDownShown', false); }
   /* Days to ask for: at least min, and back to the last day the diary has anything from Garmin,
      so a gap while Garmin was unreachable fills in. Garmin allows 31 days at a time. */
   function catchUp(min) {
@@ -1231,11 +1257,12 @@ var Garmin = (function () {
     busy = true; lastError = ''; if (byUser) render();
     var end = todayIso(), start = addDays(end, -(days - 1));
     return call({ action: 'sync', start: start, end: end }).then(function (data) {
-      lsSet('ld.garminAt', Date.now());
+      lsSet('ld.garminAt', Date.now()); markUp();
       var n = merge(data);
       if (n) commit(); else render();
       if (byUser) toast(n ? 'Garmin data added' : 'Already up to date');
     }, function (e) {
+      if (e.code === 'garmin_down') { markDown(byUser); render(); return; }
       lastError = e.auth ? 'Signed out' : e.message === 'Failed to fetch' || e.name === 'TypeError' ? 'No connection' : e.message || 'Garmin sync failed';
       if (byUser) toast(lastError);
       render();
@@ -1245,23 +1272,26 @@ var Garmin = (function () {
     busy: function () { return busy; },
     statusLine: function () {
       var at = lsGet('ld.garminAt', 0);
+      if (!lastError && lsGet('ld.garminDown', 0)) return DOWN + (at ? ' Last synced ' + agoLabel(at) + '.' : '');
       return lastError ? lastError : at ? 'Last synced ' + agoLabel(at) + '. Syncs by itself when you open the app.' : 'Connected. Waiting for the first sync.';
     },
     connect: function (key) {
-      return call({ action: 'connect', apiKey: key }).then(function () {
+      return call({ action: 'connect', apiKey: key }, { saveIfDown: true }).then(function (data) {
         setSetting(KEYS.GARMIN, '1'); setSetting(KEYS.STEPS, '1'); commit();
-        return sync(catchUp(14), true);
+        if (data && data.garminDown) { lsSet('ld.garminDown', Date.now()); lsSet('ld.garminDownShown', true); render(); return data; }
+        markUp();
+        return sync(catchUp(14), true).then(function () { return data; });
       });
     },
     disconnect: function () {
-      return call({ action: 'disconnect' }).catch(function () {}).then(function () { setSetting(KEYS.GARMIN, '0'); lsSet('ld.garminAt', 0); commit(); });
+      return call({ action: 'disconnect' }).catch(function () {}).then(function () { setSetting(KEYS.GARMIN, '0'); lsSet('ld.garminAt', 0); markUp(); commit(); });
     },
     syncNow: function () { return sync(catchUp(7), true); },
     /* On opening the app: catch up on the last three days, at most every two hours. */
     maybe: function () {
       if (!isOn(KEYS.GARMIN) || !Cloud.approved()) return;
       var at = lsGet('ld.garminAt', 0);
-      if (Date.now() - at > 2 * 3600000) sync(catchUp(at ? 3 : 14), false);
+      if (Date.now() - at > 2 * 3600000 && !isDown()) sync(catchUp(at ? 3 : 14), false);
     },
     rememberRemoved: function (a) {
       if (!a || !a.garminId) return;
@@ -1284,7 +1314,10 @@ function garminSheet() {
       if (key.length < 10) { toast('Paste the whole key'); return false; }
       status.style.color = ''; status.textContent = 'Checking the key with Garmin…';
       var btn = document.querySelector('.sheet button[type=submit]'); if (btn) btn.disabled = true;
-      Garmin.connect(key).then(function () { closeSheet(); toast('Garmin connected'); }, function (e) {
+      Garmin.connect(key).then(function (data) {
+        closeSheet();
+        toast(data && data.garminDown ? 'Key saved. Garmin is having problems on their side; the diary syncs once they are fixed.' : 'Garmin connected');
+      }, function (e) {
         status.style.color = 'var(--warn)';
         status.textContent = e.message === 'Failed to fetch' || e.name === 'TypeError' ? 'No connection. Try again when you are online.' : e.message || 'The key could not be checked.';
         if (btn) btn.disabled = false;
@@ -1823,7 +1856,7 @@ function viewTrackers() {
     '</section>';
 
   html += '<p class="cap">Your diary is stored on this device' + (Cloud.signedIn() ? ' and in your online account' : '') +
-    '. Version 0.13.5.</p>';
+    '. Version 0.13.6.</p>';
   return html + '</main>';
 }
 function accountCard() {
@@ -2715,7 +2748,7 @@ var Cloud = (function () {
       if (r.status === 401) { session.expiresAt = 0; lsSet('ld.session', session); again = true; throw new Error('sign-in renewed, trying again'); }
       if (!r.ok) {
         return readJson(r).then(function (j) {
-          var e = new Error(j.message || j.msg || j.error || ('the server answered ' + r.status)); e.status = r.status; throw e;
+          var e = new Error(j.message || j.msg || j.error || ('the server answered ' + r.status)); e.status = r.status; e.code = j.code || ''; throw e;
         });
       }
       return r;

@@ -32,6 +32,10 @@ function reply(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 }
 function fail(status: number, message: string) { return reply(status, { error: message }); }
+// Since 4 Dec 2026 Garmin's token service answers 500 (empty body) to valid keys from some cloud
+// addresses. The app then tries another server region, and otherwise waits quietly.
+const DOWN = "Garmin is having problems on their side. The diary will keep trying.";
+function garminDown() { return reply(503, { error: DOWN, code: "garmin_down", region: Deno.env.get("SB_REGION") || null }); }
 function admin(extra: Record<string, string> = {}) {
   const h: Record<string, string> = { apikey: SECRET, "Content-Type": "application/json", ...extra };
   if (!SECRET.startsWith("sb_")) h.Authorization = "Bearer " + SECRET;   // legacy service_role key
@@ -59,7 +63,7 @@ async function linkOf(uid: string): Promise<Link | null> {
 async function newToken(apiKey: string): Promise<{ token: string; expires: string } | { error: number }> {
   const r = await fetch(GARMIN + TOKEN_PATH, { method: "POST", headers: { Accept: "*/*", Authorization: "ApiKey " + apiKey } });
   if (!r.ok) {
-    console.error("Garmin token", r.status, (await r.text().catch(() => "")).slice(0, 300).replace(/[A-Za-z0-9_-]{40,}/g, "…"));
+    console.error("Garmin token", r.status, Deno.env.get("SB_REGION") || "", (await r.text().catch(() => "")).slice(0, 300).replace(/[A-Za-z0-9_-]{40,}/g, "…"));
     return { error: r.status };
   }
   const token = (await r.text()).trim();
@@ -92,7 +96,7 @@ Deno.serve(async (req) => {
   const status = access.ok ? String((await access.json())?.status || "") : "";
   if (status !== "approved") return fail(403, "Garmin sync starts once your account is approved.");
 
-  let body: { action?: string; apiKey?: string; start?: string; end?: string };
+  let body: { action?: string; apiKey?: string; start?: string; end?: string; saveIfDown?: boolean };
   try { body = await req.json(); } catch (_) { return fail(400, "The request was not readable."); }
 
   if (body.action === "status") return reply(200, { connected: !!(await linkOf(uid)) });
@@ -106,6 +110,14 @@ Deno.serve(async (req) => {
     const key = String(body.apiKey || "").trim();
     if (key.length < 10 || key.length > 4000 || /\s/.test(key)) return fail(400, "That does not look like a Garmin personal API key.");
     const t = await newToken(key);
+    if ("error" in t && t.error === 500) {
+      // Garmin recognised the key (a wrong key gets 401) but would not issue a token from here.
+      if (!body.saveIfDown) return garminDown();
+      const put = await fetch(URL_BASE + "/rest/v1/garmin_links?on_conflict=user_id", { method: "POST", headers: admin({ Prefer: "resolution=merge-duplicates,return=minimal" }),
+        body: JSON.stringify({ user_id: uid, api_key: key, access_token: null, token_expires_at: null }) });
+      if (!put.ok) { console.error("save key", put.status, await put.text()); return fail(500, "The key could not be saved. Try again."); }
+      return reply(200, { connected: true, garminDown: true });
+    }
     if ("error" in t) return fail(400, t.error === 401 || t.error === 403 ? "Garmin did not accept this key. Check it was copied whole and has not expired." : "Garmin could not be reached (" + t.error + "). Try again later.");
     const row = { user_id: uid, api_key: key, access_token: t.token, token_expires_at: t.expires };
     const put = await fetch(URL_BASE + "/rest/v1/garmin_links?on_conflict=user_id", { method: "POST", headers: admin({ Prefer: "resolution=merge-duplicates,return=minimal" }), body: JSON.stringify(row) });
@@ -123,6 +135,7 @@ Deno.serve(async (req) => {
   let bearer = link.access_token || "";
   if (!bearer || !link.token_expires_at || Date.parse(link.token_expires_at) - Date.now() < 3600000) {
     const t = await newToken(link.api_key);
+    if ("error" in t && t.error === 500) return garminDown();
     if ("error" in t) {
       const refused = [400, 401, 403, 404].includes(t.error);
       return fail(refused ? 410 : t.error === 429 ? 503 : 502, refused
