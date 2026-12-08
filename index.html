@@ -1283,6 +1283,16 @@ var Garmin = (function () {
         return sync(catchUp(14), true).then(function () { return data; });
       });
     },
+    /* Turning the switch on: if the server still holds a key (added on another device), use it. */
+    resume: function () {
+      return call({ action: 'status' }).then(function (data) {
+        if (!data || !data.connected) return false;
+        setSetting(KEYS.GARMIN, '1'); setSetting(KEYS.STEPS, '1'); commit();
+        toast('Garmin connected with the key you added before');
+        sync(catchUp(14), true);
+        return true;
+      }, function () { return false; });
+    },
     disconnect: function () {
       return call({ action: 'disconnect' }).catch(function () {}).then(function () { setSetting(KEYS.GARMIN, '0'); lsSet('ld.garminAt', 0); markUp(); commit(); });
     },
@@ -1856,7 +1866,7 @@ function viewTrackers() {
     '</section>';
 
   html += '<p class="cap">Your diary is stored on this device' + (Cloud.signedIn() ? ' and in your online account' : '') +
-    '. Version 0.13.6.</p>';
+    '. Version 0.13.7.</p>';
   return html + '</main>';
 }
 function accountCard() {
@@ -3029,7 +3039,7 @@ var actions = {
   garminSwitch: function () {
     if (isOn(KEYS.GARMIN)) {
       if (confirm('Turn off Garmin sync? Entries already brought in stay in your diary.')) Garmin.disconnect();
-    } else garminSheet();
+    } else Garmin.resume().then(function (done) { if (!done) garminSheet(); });
   },
   garminSyncNow: function () { Garmin.syncNow(); },
   notifySwitch: function () { if (Push.on()) Push.turnOff(); else Push.turnOn(); },
