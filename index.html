@@ -474,6 +474,49 @@ function compareDiaries(a, b) {
   });
   return { rows: rows, onlyA: onlyA, onlyB: onlyB };
 }
+/* Combines two copies of the diary so nothing is lost. Entries that match in both are kept once;
+   entries in only one copy are added. Mood, sleep and steps hold one value a day: when both copies
+   have one for the same day, a typed value beats a Garmin one, otherwise the later one wins.
+   Numbers (ids) are given afresh where the two copies used the same ones for different entries,
+   and your own trackers are matched by name. Settings already on this device stay as they are. */
+var ONE_A_DAY = { moods: 1, sleeps: 1, steps: 1 };
+function mergeDiaries(local, remote) {
+  var out = normalize(JSON.parse(JSON.stringify(local)));
+  // Your own trackers, by name; the other copy's tracker numbers are mapped onto this one's.
+  var trackerMap = {};
+  remote.customTrackers.forEach(function (t) {
+    var same = out.customTrackers.find(function (x) { return x.name.toLowerCase() === String(t.name).toLowerCase(); });
+    if (same) { trackerMap[t.id] = same.id; return; }
+    var copy = Object.assign({}, t, { id: nextId(out.customTrackers) });
+    trackerMap[t.id] = copy.id; out.customTrackers.push(copy);
+  });
+  DIFF_KINDS.forEach(function (k) {
+    var name = k[0], key = k[2], list = out[name];
+    if (ONE_A_DAY[name]) {
+      remote[name].forEach(function (e) {
+        var cur = list.find(function (x) { return x.localDate === e.localDate; });
+        if (!cur) { list.push(Object.assign({}, e)); return; }
+        var curTyped = cur.source !== 'garmin', newTyped = e.source !== 'garmin';
+        if ((newTyped && !curTyped) || (newTyped === curTyped && (e.recordedAt || 0) > (cur.recordedAt || 0))) list[list.indexOf(cur)] = Object.assign({}, e);
+      });
+      return;
+    }
+    var have = {};
+    list.forEach(function (e) { have[key(e)] = 1; });
+    remote[name].forEach(function (e) {
+      var copy = Object.assign({}, e);
+      if (name === 'customValues' && trackerMap[e.trackerId] != null) copy.trackerId = trackerMap[e.trackerId];
+      if (have[key(copy)]) return;
+      if ('id' in copy && list.some(function (x) { return x.id === copy.id; })) copy.id = nextId(list);
+      list.push(copy); have[key(copy)] = 1;
+    });
+  });
+  remote.settings.forEach(function (st) {
+    if (!out.settings.some(function (x) { return x.name === st.name; })) out.settings.push(Object.assign({}, st));
+  });
+  out.modifiedAt = Date.now();
+  return out;
+}
 function dateSpan(s) {
   var lo = '', hi = '';
   DIFF_KINDS.forEach(function (k) { (s[k[0]] || []).forEach(function (e) { if (!lo || e.localDate < lo) lo = e.localDate; if (e.localDate > hi) hi = e.localDate; }); });
@@ -1899,7 +1942,7 @@ function viewTrackers() {
     '</section>';
 
   html += '<p class="cap">Your diary is stored on this device' + (Cloud.signedIn() ? ' and in your online account' : '') +
-    '. Version 0.14.</p>';
+    '. Version 0.15.</p>';
   return html + '</main>';
 }
 function accountCard() {
@@ -2925,8 +2968,8 @@ var Cloud = (function () {
       var verdict = d.onlyA === 0 && d.onlyB === 0 ? 'Both copies have the same entries, so either choice keeps everything.'
         : d.onlyA === 0 ? 'The online account has everything this device has, plus ' + plural(d.onlyB, 'entry', 'entries') + ' more. Keeping the online account loses nothing.'
         : d.onlyB === 0 ? 'This device has everything the online account has, plus ' + plural(d.onlyA, 'entry', 'entries') + ' more. Keeping this device loses nothing.'
-        : 'Each copy has entries the other does not. Whichever you keep, the other one\'s entries are removed. Back up this device first (Trackers → Back up diary) if you are not sure.';
-      var preferRemote = d.onlyA === 0 || (d.onlyB > d.onlyA);
+        : 'Each copy has entries the other does not. Combining them keeps every entry from both.';
+      var preferRemote = d.onlyA === 0 || (d.onlyB > d.onlyA), both = d.onlyA > 0 && d.onlyB > 0;
       var btn = function (act, label, loses, primary) {
         return '<button type="button" class="btn tall ' + (primary ? 'primary ' : '') + 'block" data-act="' + act + '">' + label +
           (loses ? '<br><span class="sub">loses ' + plural(loses, 'entry', 'entries') + ' from the other copy</span>' : '') + '</button>';
@@ -2940,8 +2983,11 @@ var Cloud = (function () {
           '<tr><td>Dates</td><td>' + dateSpan(state) + '</td><td>' + dateSpan(remote) + '</td></tr>' +
           '<tr><td>Last changed</td><td>' + agoLabel(state.modifiedAt) + '</td><td>' + agoLabel(remote.modifiedAt) + '</td></tr></table></div>' +
           '<p class="conflict-verdict"><b>' + verdict + '</b></p>' +
-          '<p class="cap">The copy you do not keep can be brought back once with Undo last replace.</p>' +
-          (preferRemote
+          '<p class="cap">' + (both ? 'If something you deleted or changed in one copy shows up again, remove it afterwards. ' : '') +
+          'Whatever you choose, the copy that is replaced can be brought back once with Undo last replace.</p>' +
+          (both ? '<button type="button" class="btn tall primary block" data-act="conflictMerge">Combine both<br><span class="sub">keeps all entries from both copies</span></button>' +
+            btn('conflictRemote', 'Keep the online account', d.onlyA, false) + btn('conflictLocal', 'Keep this device', d.onlyB, false)
+          : preferRemote
             ? btn('conflictRemote', 'Keep the online account', d.onlyA, true) + btn('conflictLocal', 'Keep this device', d.onlyB, false)
             : btn('conflictLocal', 'Keep this device', d.onlyB, true) + btn('conflictRemote', 'Keep the online account', d.onlyA, false)),
         choose: function (which) {
@@ -2952,6 +2998,10 @@ var Cloud = (function () {
           if (which === 'local') {
             // Keep the online copy on this device, so Undo last replace can bring it back.
             previousState = normalize(remote); Store.save('previous', previousState);
+            resolve(pushLocal());
+          } else if (which === 'merge') {
+            replaceState(mergeDiaries(state, remote));     // this device's copy is kept for Undo
+            toast('Both copies combined');
             resolve(pushLocal());
           } else { adopt(remote); resolve(null); }
         }
@@ -3228,6 +3278,7 @@ var actions = {
   },
   conflictLocal: function () { if (sheet && sheet.choose) sheet.choose('local'); },
   conflictRemote: function () { if (sheet && sheet.choose) sheet.choose('remote'); },
+  conflictMerge: function () { if (sheet && sheet.choose) sheet.choose('merge'); },
 
   weightBack: function () { ui.showWeight = false; leaveNav(); render(); window.scrollTo(0, 0); },
   weightRange: function (d) { ui.weightRange = d.val; render(); },
@@ -3294,7 +3345,7 @@ if (!PREVIEW && 'serviceWorker' in navigator && (location.protocol === 'https:' 
 }
 
 /* Used by the automated tests only. */
-window.__lifeDiary = { getState: function () { return state; }, buildReport: buildReport, cloud: Cloud, markdown: markdown };
+window.__lifeDiary = { getState: function () { return state; }, buildReport: buildReport, cloud: Cloud, markdown: markdown, mergeDiaries: mergeDiaries, compareDiaries: compareDiaries };
 
 })();
 </script>
