@@ -71,7 +71,7 @@ button.card{display:block;width:100%;text-align:left}
 .block-card{display:block;width:100%;text-align:left}
 .sheet details summary{cursor:pointer;padding:10px 0;list-style-position:inside}
 .steps-list{margin:8px 0 12px;padding-left:20px;font-size:14px;line-height:1.5}.steps-list li{margin:4px 0}
-.md h3{font-size:15px;font-weight:600;margin:14px 0 4px}.md h3:first-child{margin-top:0}.md p{margin:6px 0}.md ul{margin:6px 0;padding-left:20px}.md li{margin:3px 0}.md-table{overflow-x:auto;margin:8px 0}.balance{border-collapse:collapse;width:100%;font-size:14px}.balance th,.balance td{padding:6px 6px;border-bottom:1px solid var(--divider);text-align:right;white-space:nowrap}.balance th:first-child,.balance td:first-child{text-align:left;padding-left:0}.balance th{font-weight:600;color:var(--muted);font-size:13px}.balance tr.avg td{font-weight:600;border-bottom:0}.balance-chart{display:flex;align-items:stretch}.bcol{flex:1;display:flex;flex-direction:column;align-items:stretch}.bup,.bdown{height:40px;display:flex;justify-content:center}.bup{align-items:flex-end;border-bottom:1px solid var(--muted)}.bdown{align-items:flex-start}.bup span,.bdown span{width:60%;max-width:26px;border-radius:2px}.thin .bup span,.thin .bdown span{width:70%}.blab{font-size:12px;color:var(--muted);text-align:center;margin-top:4px}.bup span{background:var(--warn)}.bdown span{background:var(--accent)}.md table{border-collapse:collapse;width:100%;font-size:14px}.md th,.md td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line,rgba(127,127,127,.25))}.md th{font-weight:600}.md td:not(:first-child),.md th:not(:first-child){text-align:right;white-space:nowrap}
+.md h3{font-size:15px;font-weight:600;margin:14px 0 4px}.md h3:first-child{margin-top:0}.md p{margin:6px 0}.md ul{margin:6px 0;padding-left:20px}.md li{margin:3px 0}.md-table{overflow-x:auto;margin:8px 0}.balance.diff td{white-space:normal;vertical-align:top}.balance.diff .only{display:block;font-size:12px;font-weight:600;color:var(--warn)}.btn .sub{white-space:normal;font-weight:400;font-size:13px}.btn.tall{height:auto;min-height:48px;padding-top:8px;padding-bottom:8px;line-height:1.3}.balance{border-collapse:collapse;width:100%;font-size:14px}.balance th,.balance td{padding:6px 6px;border-bottom:1px solid var(--divider);text-align:right;white-space:nowrap}.balance th:first-child,.balance td:first-child{text-align:left;padding-left:0}.balance th{font-weight:600;color:var(--muted);font-size:13px}.balance tr.avg td{font-weight:600;border-bottom:0}.balance-chart{display:flex;align-items:stretch}.bcol{flex:1;display:flex;flex-direction:column;align-items:stretch}.bup,.bdown{height:40px;display:flex;justify-content:center}.bup{align-items:flex-end;border-bottom:1px solid var(--muted)}.bdown{align-items:flex-start}.bup span,.bdown span{width:60%;max-width:26px;border-radius:2px}.thin .bup span,.thin .bdown span{width:70%}.blab{font-size:12px;color:var(--muted);text-align:center;margin-top:4px}.bup span{background:var(--warn)}.bdown span{background:var(--accent)}.md table{border-collapse:collapse;width:100%;font-size:14px}.md th,.md td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line,rgba(127,127,127,.25))}.md th{font-weight:600}.md td:not(:first-child),.md th:not(:first-child){text-align:right;white-space:nowrap}
 .thumb{flex:none;width:56px;height:56px;border-radius:8px;object-fit:cover;background:var(--tint)}
 .photo-btn{display:block;width:100%;padding:0;border:0;background:none}
 .photo-preview{display:block;width:100%;max-height:260px;border-radius:10px;object-fit:cover;background:var(--tint)}
@@ -445,6 +445,39 @@ function daysWithEntries(s) {
     s[k].forEach(function (e) { set[e.localDate] = 1; });
   });
   return Object.keys(set).length;
+}
+
+/* Compares two copies of the diary, kind by kind: how many entries each has, and how many
+   are only in one of them (an entry changed in one copy counts as only in each). Shown before
+   anything is replaced, so it is clear what each choice would remove. */
+var DIFF_KINDS = [
+  ['meals', 'Meals', function (e) { return e.localDate + '|' + e.eatenAt + '|' + e.text + '|' + (e.photoPath || ''); }],
+  ['moods', 'Moods', function (e) { return e.localDate + '|' + e.level; }],
+  ['sleeps', 'Sleep', function (e) { return e.localDate + '|' + e.durationMinutes; }],
+  ['weights', 'Weigh-ins', function (e) { return e.localDate + '|' + e.measuredAt + '|' + e.kg; }],
+  ['activities', 'Activities', function (e) { return e.localDate + '|' + e.name + '|' + e.durationMinutes + '|' + (e.start || '') + '|' + (e.garminId || e.recordedAt); }],
+  ['water', 'Water', function (e) { return e.localDate + '|' + e.recordedAt + '|' + e.ml; }],
+  ['steps', 'Steps', function (e) { return e.localDate + '|' + e.count; }],
+  ['notes', 'Thoughts and dreams', function (e) { return e.localDate + '|' + e.kind + '|' + e.text; }],
+  ['customValues', 'Your own trackers', function (e) { return e.localDate + '|' + e.trackerId + '|' + e.numberValue + '|' + e.textValue; }]
+];
+function compareDiaries(a, b) {
+  var rows = [], onlyA = 0, onlyB = 0;
+  DIFF_KINDS.forEach(function (k) {
+    var listA = a[k[0]] || [], listB = b[k[0]] || [], inA = {}, inB = {}, oa = 0, ob = 0;
+    listA.forEach(function (e) { inA[k[2](e)] = 1; });
+    listB.forEach(function (e) { inB[k[2](e)] = 1; });
+    listA.forEach(function (e) { if (!inB[k[2](e)]) oa++; });
+    listB.forEach(function (e) { if (!inA[k[2](e)]) ob++; });
+    if (listA.length || listB.length) rows.push({ label: k[1], a: listA.length, b: listB.length, onlyA: oa, onlyB: ob });
+    onlyA += oa; onlyB += ob;
+  });
+  return { rows: rows, onlyA: onlyA, onlyB: onlyB };
+}
+function dateSpan(s) {
+  var lo = '', hi = '';
+  DIFF_KINDS.forEach(function (k) { (s[k[0]] || []).forEach(function (e) { if (!lo || e.localDate < lo) lo = e.localDate; if (e.localDate > hi) hi = e.localDate; }); });
+  return lo ? shortDate(lo) + ' – ' + shortDate(hi) : 'empty';
 }
 
 /* The diary itself is kept in the browser's database (IndexedDB), falling back
@@ -1866,7 +1899,7 @@ function viewTrackers() {
     '</section>';
 
   html += '<p class="cap">Your diary is stored on this device' + (Cloud.signedIn() ? ' and in your online account' : '') +
-    '. Version 0.13.7.</p>';
+    '. Version 0.14.</p>';
   return html + '</main>';
 }
 function accountCard() {
@@ -2887,21 +2920,40 @@ var Cloud = (function () {
   }
   function askConflict(remote) {
     return new Promise(function (resolve) {
-      var done = false;
+      var done = false, d = compareDiaries(state, remote);
+      var cell = function (n, only) { return n + (only ? '<span class="only">' + only + ' only here</span>' : ''); };
+      var verdict = d.onlyA === 0 && d.onlyB === 0 ? 'Both copies have the same entries, so either choice keeps everything.'
+        : d.onlyA === 0 ? 'The online account has everything this device has, plus ' + plural(d.onlyB, 'entry', 'entries') + ' more. Keeping the online account loses nothing.'
+        : d.onlyB === 0 ? 'This device has everything the online account has, plus ' + plural(d.onlyA, 'entry', 'entries') + ' more. Keeping this device loses nothing.'
+        : 'Each copy has entries the other does not. Whichever you keep, the other one\'s entries are removed. Back up this device first (Trackers → Back up diary) if you are not sure.';
+      var preferRemote = d.onlyA === 0 || (d.onlyB > d.onlyA);
+      var btn = function (act, label, loses, primary) {
+        return '<button type="button" class="btn tall ' + (primary ? 'primary ' : '') + 'block" data-act="' + act + '">' + label +
+          (loses ? '<br><span class="sub">loses ' + plural(loses, 'entry', 'entries') + ' from the other copy</span>' : '') + '</button>';
+      };
       openSheet({
         title: 'Two versions of your diary',
         autofocus: false,
-        body: '<p>This device and your online account both have changes the other has not seen. Choose which one to keep. The other is replaced, and can be brought back once with Undo last replace.</p>' +
-          '<p class="cap">This device: ' + plural(daysWithEntries(state), 'day', 'days') + ' with entries, changed ' + agoLabel(state.modifiedAt) + '.<br>' +
-          'Online account: ' + plural(daysWithEntries(remote), 'day', 'days') + ' with entries, changed ' + agoLabel(remote.modifiedAt) + '.</p>' +
-          '<button type="button" class="btn primary block" data-act="conflictLocal">Keep this device</button>' +
-          '<button type="button" class="btn block" data-act="conflictRemote">Keep the online account</button>',
+        body: '<p>This device and your online account both have changes the other has not seen. Here is what each one holds:</p>' +
+          '<div class="md-table"><table class="balance diff"><tr><th></th><th>This device</th><th>Online</th></tr>' +
+          d.rows.map(function (r) { return '<tr><td>' + r.label + '</td><td>' + cell(r.a, r.onlyA) + '</td><td>' + cell(r.b, r.onlyB) + '</td></tr>'; }).join('') +
+          '<tr><td>Dates</td><td>' + dateSpan(state) + '</td><td>' + dateSpan(remote) + '</td></tr>' +
+          '<tr><td>Last changed</td><td>' + agoLabel(state.modifiedAt) + '</td><td>' + agoLabel(remote.modifiedAt) + '</td></tr></table></div>' +
+          '<p class="conflict-verdict"><b>' + verdict + '</b></p>' +
+          '<p class="cap">The copy you do not keep can be brought back once with Undo last replace.</p>' +
+          (preferRemote
+            ? btn('conflictRemote', 'Keep the online account', d.onlyA, true) + btn('conflictLocal', 'Keep this device', d.onlyB, false)
+            : btn('conflictLocal', 'Keep this device', d.onlyB, true) + btn('conflictRemote', 'Keep the online account', d.onlyA, false)),
         choose: function (which) {
           if (done) return; done = true;
           closeSheet();
           meta.conflict = false;
           render();   // the banner goes at once; photos may still be syncing
-          if (which === 'local') resolve(pushLocal()); else { adopt(remote); resolve(null); }
+          if (which === 'local') {
+            // Keep the online copy on this device, so Undo last replace can bring it back.
+            previousState = normalize(remote); Store.save('previous', previousState);
+            resolve(pushLocal());
+          } else { adopt(remote); resolve(null); }
         }
       });
       sheet.onClose = function () { if (!done) { done = true; meta.conflict = true; resolve(null); } };
