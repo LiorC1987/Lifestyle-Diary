@@ -1708,7 +1708,10 @@ function buildReport(attached) {
   var per = ui.period, words = per === 'day' ? 220 : per === 'week' ? 420 : 520;
   L.push('This is an export from my personal diary app. I already see my entries and the figures in the app, so do not repeat them back to me. ' +
     'What I want from you is analysis: what connects to what, what changed and why it might have, and what I could try.', '');
-  L.push('- Start with a section called "In short": two or three sentences with the main takeaway of this ' + per + '.');
+  L.push('Be encouraging and constructive. Start with what went well before what slipped, and present slips as things to work on, not as failures. ' +
+    'Treat a missing log as a gap in the data, not a lapse on my part. Where the data shows effort, such as weighing portions or keeping up a habit, point it out. ' +
+    'Stay honest: don\'t soften or skip a pattern that matters, but pair each concern with one practical thing I can do about it.', '');
+  L.push('- Start with a section called "In short": two or three sentences with the main takeaway of this ' + per + '. Open with something that went well.');
   if (per === 'day') {
     L.push('- Then a section called "How the day went": three to six sentences comparing this day with my usual days (see "The last 14 days" below). ' +
       'Say what was different and what may explain it, for example last night\'s sleep, activity and steps, meals and their timing, water, or sweets.');
@@ -1717,11 +1720,12 @@ function buildReport(attached) {
       'for example: "On the 3 nights under 7 hours, next-day mood averaged 2.7, against 4.0 after longer nights." Look in particular at: sleep and the next day\'s mood; ' +
       'activity and steps and that night\'s sleep and the next day\'s mood; late or heavy dinners (see "Last meal") and sleep; sweets, caffeine or alcohol, where they appear in meals or my own trackers, and sleep or mood; water; weekdays against weekends. ' +
       'Say how many days each point rests on, and mark weak or possibly coincidental patterns as such. Where the data shows no link, say so briefly instead of stretching. ' +
-      'If gaps in my logging limit the analysis, say which in one line at the end.');
-    L.push('- Then a section called "Changes": two to four bullet points on what improved or slipped compared with the ' + (per === 'week' ? 'weeks' : 'months') + ' before (see "Recent ' + per + 's" below), with the numbers.');
+      'If gaps in my logging limit the analysis, say in one line at the end what to log next ' + per + ' to fill them.');
+    L.push('- Then a section called "Changes": two to four bullet points comparing this ' + per + ' with the ' + (per === 'week' ? 'weeks' : 'months') + ' before (see "Recent ' + per + 's" below), with the numbers. List what improved first, then what slipped.');
   }
-  L.push('- Then a section called "Worth trying": one to three small experiments for the next ' + (per === 'month' ? 'weeks' : per === 'week' ? 'week' : 'days') + ', each tied to something above, and what to log to see whether it worked.');
-  L.push('- Keep the sections up to "Worth trying" under about ' + words + ' words together. Plain, friendly language.');
+  L.push('- Then a section called "Things to try": one to three small, doable experiments for the next ' + (per === 'month' ? 'weeks' : per === 'week' ? 'week' : 'days') + ', each tied to something above. ' +
+    'Where possible, build on something that already works. Say what to log to see whether it worked.');
+  L.push('- Keep the sections up to "Things to try" under about ' + words + ' words together. Plain, friendly language.');
   L.push('- Use only the data below. Do not invent numbers. With few days of data, call patterns tentative.');
   L.push('- Do not diagnose or give medical advice. If something looks worth raising with a doctor, say that in one sentence.');
   if (attached.length) L.push('- Photos of some meals are attached; each meal below names its photo file. Use them to see what was eaten where the text says little.');
@@ -1743,7 +1747,7 @@ function buildReport(attached) {
       (ui.period === 'day'
         ? ' Say which items fall in each group, and roughly what share of the day\'s calories came from ultra-processed food.'
         : ' Give roughly what share of calories came from ultra-processed food on an average day with meals logged, name the main ultra-processed items, and which days were heavier on it.') +
-      ' Add one practical, specific swap for the most frequent ultra-processed item. Keep it to three to five bullet points. Where a meal\'s description is too vague to judge, say so rather than guessing. If no meals are logged, leave the section out.');
+      ' Add one practical, specific swap for the most frequent ultra-processed item.' + (ui.period === 'day' ? '' : ' Also name one or two meals that were mostly unprocessed or minimally processed.') + ' Keep it to three to five bullet points. Where a meal\'s description is too vague to judge, say so rather than guessing. If no meals are logged, leave the section out.');
   }
   var prof = profileOf(end);
   if (isOn(KEYS.FOOD) && prof.complete) {
@@ -1942,7 +1946,7 @@ function viewTrackers() {
     '</section>';
 
   html += '<p class="cap">Your diary is stored on this device' + (Cloud.signedIn() ? ' and in your online account' : '') +
-    '. Version 0.15.</p>';
+    '. Version 0.15.1.</p>';
   return html + '</main>';
 }
 function accountCard() {
