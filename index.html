@@ -1020,13 +1020,24 @@ function viewHistory() {
 
 /* ----------------------------------------------------------------- summary */
 
+/* "Overall" covers the whole diary: from the first day with any entry to today. */
+var OVERALL_DETAIL_DAYS = 31;   // in an overall report, entries are written out for the last 31 days only
+function firstDiaryDay() {
+  var first = '';
+  ['moods', 'sleeps', 'weights', 'meals', 'activities', 'notes', 'customValues', 'steps', 'water'].forEach(function (k) {
+    (state[k] || []).forEach(function (e) { if (e.localDate && (!first || e.localDate < first)) first = e.localDate; });
+  });
+  return first;
+}
 function periodRange(period, anchor) {
+  if (period === 'all') { var t = todayIso(), f = firstDiaryDay(); return [f && f < t ? f : t, t]; }
   if (period === 'day') return [anchor, anchor];
   if (period === 'month') return [monthStart(anchor.slice(0, 7)), monthEnd(anchor.slice(0, 7))];
   var start = sundayOf(anchor);
   return [start, addDays(start, 6)];
 }
 function shiftAnchor(period, anchor, dir) {
+  if (period === 'all') return anchor;
   if (period === 'day') return addDays(anchor, dir);
   if (period === 'month') return monthStart(addMonths(anchor.slice(0, 7), dir));
   return addDays(anchor, 7 * dir);
@@ -1109,6 +1120,17 @@ function weekChart(stats, showSleep, showMood) {
     return col + '<span>' + shortWeekday(s.date) + '</span></div>';
   }).join('') + '</div>';
 }
+/* Week-by-week averages, for long stretches where one bar a day would be too thin. */
+function weeklyStats(days) {
+  var out = [], cur = null;
+  days.forEach(function (d) {
+    var wk = sundayOf(d.date);
+    if (!cur || cur.date !== wk) { cur = { date: wk, s: [], m: [] }; out.push(cur); }
+    if (d.sleep != null) cur.s.push(d.sleep);
+    if (d.mood != null) cur.m.push(d.mood);
+  });
+  return out.map(function (w) { return { date: w.date, sleep: w.s.length ? average(w.s) : null, mood: w.m.length ? Math.round(average(w.m)) : null }; });
+}
 function monthChart(stats, showSleep, showMood) {
   return '<div class="month">' + stats.map(function (s) {
     var col = '<div class="col">';
@@ -1128,12 +1150,14 @@ function viewSummary() {
   dayPhotos.forEach(Photos.load);
 
   var html = header(rangeLabel(start, end), 'Summary', '',
-    iconBtn('periodPrev', 'left', 'Previous period') + iconBtn('periodNext', 'right', 'Next period', end >= today));
+    iconBtn('periodPrev', 'left', 'Previous period', ui.period === 'all') + iconBtn('periodNext', 'right', 'Next period', end >= today));
   html += '<main class="stack">' + banners();
   html += '<div class="row" role="group" aria-label="Summary period">' +
     seg('period', 'day', 'Day', ui.period === 'day') + seg('period', 'week', 'Week', ui.period === 'week') +
-    seg('period', 'month', 'Month', ui.period === 'month') + '</div>';
+    seg('period', 'month', 'Month', ui.period === 'month') + seg('period', 'all', 'Overall', ui.period === 'all') + '</div>';
 
+  var byWeek = ui.period === 'all' && stats.length > 62;
+  if (byWeek) stats = weeklyStats(stats);
   if (ui.period !== 'day' && (showSleep || showMood)) {
     var hasData = stats.some(function (s) { return s.sleep != null || s.mood != null; });
     html += '<section class="card"><h2 class="label">' + (showSleep && showMood ? 'Sleep and mood' : showSleep ? 'Sleep' : 'Mood') + '</h2><div class="mt10">' +
@@ -1141,7 +1165,8 @@ function viewSummary() {
         : ui.period === 'week' ? weekChart(stats, showSleep, showMood) : monthChart(stats, showSleep, showMood)) +
       '</div><p class="cap mt10">' +
       (showSleep && showMood ? 'Bars show hours of sleep. Circles show mood from 1 (low) to 5 (great).'
-        : showSleep ? 'Bars show hours of sleep.' : 'Circles show mood from 1 (low) to 5 (great).') + '</p></section>';
+        : showSleep ? 'Bars show hours of sleep.' : 'Circles show mood from 1 (low) to 5 (great).') +
+      (byWeek ? ' Each one is a week\'s average.' : '') + '</p></section>';
   }
 
   var rows = figureRows(ui.period, f);
@@ -1176,7 +1201,7 @@ function claudeCard(period, start, end) {
     if (/nutrition/i.test(s.text) && !/rough estimate/i.test(s.text)) h += '<p class="cap mt10">' + NUTRITION_NOTE + '</p>';
     h += '<p class="cap mt10">Written by Claude ' + esc(agoLabel(Date.parse(s.at))) + '.</p>';
   }
-  else if (!asking) h += '<p class="mt8">Ask Claude to read this ' + period + '\'s entries' + (periodPhotoNames(start, end).length ? ' and meal photos' : '') + ' and write what stood out and what is worth trying.</p>';
+  else if (!asking) h += '<p class="mt8">Ask Claude to read ' + (period === 'all' ? 'your whole diary' : 'this ' + period + '\'s entries') + (periodPhotoNames(start, end).length ? ' and meal photos' : '') + ' and write what stood out and what is worth trying.</p>';
   if (asking) h += '<p class="mt10 cap">Claude is writing… this can take up to two minutes. You can close the app meanwhile; the summary will be here when you come back.</p>';
   if (err) h += '<p class="cap mt10" style="color:var(--warn)">' + esc(err) + '</p>';
   h += '<button class="btn' + (s && s.text ? '' : ' primary') + ' block mt12" data-act="askClaude"' + (asking ? ' disabled' : '') + '>' +
@@ -1191,7 +1216,7 @@ function balanceCard(period, start, end) {
   Estimates.load(start, end);
   var h = '<section class="card" id="balance"><h2 class="label">Calorie balance</h2>';
   if (!days.length) {
-    return h + '<p class="cap mt8">No estimates for this ' + period + ' yet. They are filled in each time Claude writes a summary that covers these days.</p></section>';
+    return h + '<p class="cap mt8">No estimates for ' + (period === 'all' ? 'your diary' : 'this ' + period) + ' yet. They are filled in each time Claude writes a summary that covers these days.</p></section>';
   }
   function signed(n) { return n == null ? '–' : (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(Math.round(n)).toLocaleString('en-US'); }
   function kcal(n) { return n == null ? '–' : Math.round(n).toLocaleString('en-US'); }
@@ -1199,10 +1224,11 @@ function balanceCard(period, start, end) {
   var today = todayIso();
   // Today is not over yet, so it stays out of the bars and the average.
   var done = days.map(function (d, i) { return d[0] !== today ? i : -1; }).filter(function (i) { return i >= 0; });
+  if (period === 'all' && days.length > 31) return h + balanceByWeek(days, today) + '</section>';
   if (period !== 'day' && done.filter(function (i) { return bal[i] != null; }).length >= 2) {
     var byDay = {}; done.forEach(function (i) { byDay[days[i][0]] = bal[i]; });
     var max = Math.max.apply(null, done.map(function (i) { return bal[i]; }).filter(function (b) { return b != null; }).map(Math.abs).concat([1]));
-    h += '<div class="balance-chart mt10' + (period === 'month' ? ' thin' : '') + '" aria-hidden="true">';
+    h += '<div class="balance-chart mt10' + (period !== 'week' ? ' thin' : '') + '" aria-hidden="true">';
     for (var d2 = start; d2 <= end; d2 = addDays(d2, 1)) {
       var b = byDay[d2], ht = b == null ? 0 : Math.max(2, Math.round(Math.abs(b) / max * 40));
       h += '<span class="bcol"><span class="bup">' + (b > 0 ? '<span style="height:' + ht + 'px"></span>' : '') + '</span>' +
@@ -1223,6 +1249,29 @@ function balanceCard(period, start, end) {
   h += '</table></div><p class="cap mt10">In kcal, for ' + plural(days.length, 'day', 'days') + ' with an estimate' +
     (done.length > 1 && done.length < days.length ? '; today is left out of the average until it is over' : '') + '. ' + NUTRITION_NOTE + '</p>';
   return h + '</section>';
+}
+/* Over a long stretch: one row per week, with averages per day that has an estimate. */
+function balanceByWeek(days, today) {
+  var weeks = [], cur = null;
+  days.forEach(function (d) {
+    if (d[0] === today || d[1].out == null) return;
+    var wk = sundayOf(d[0]);
+    if (!cur || cur.wk !== wk) { cur = { wk: wk, list: [] }; weeks.push(cur); }
+    cur.list.push(d[1]);
+  });
+  var k = function (n) { return n == null ? '–' : Math.round(n).toLocaleString('en-US'); };
+  var sg = function (n) { return n == null ? '–' : (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(Math.round(n)).toLocaleString('en-US'); };
+  var all = [], h = '<div class="md-table mt10"><table class="balance"><tr><th>Week of</th><th>Eaten</th><th>Burned</th><th>Balance</th></tr>';
+  weeks.forEach(function (w) {
+    var ins = average(w.list.map(function (e) { return e.in; })), outs = average(w.list.map(function (e) { return e.out; }));
+    all = all.concat(w.list);
+    h += '<tr><td>' + esc(dayMonth(w.wk)) + ' (' + w.list.length + ')</td><td>' + k(ins) + '</td><td>' + k(outs) + '</td><td>' + sg(ins - outs) + '</td></tr>';
+  });
+  if (all.length) {
+    var ai = average(all.map(function (e) { return e.in; })), ao = average(all.map(function (e) { return e.out; }));
+    h += '<tr class="avg"><td>Average</td><td>' + k(ai) + '</td><td>' + k(ao) + '</td><td>' + sg(ai - ao) + '</td></tr>';
+  }
+  return h + '</table></div><p class="cap mt10">Average kcal per day, by week; the number in brackets is how many days have an estimate. Today is left out until it is over. ' + NUTRITION_NOTE + '</p>';
 }
 var Estimates = (function () {
   var cache = lsGet('ld.estimates', {}), checked = {};
@@ -1703,15 +1752,16 @@ function buildReport(attached) {
   var prevEnd = addDays(start, -1), prevStart = periodRange(ui.period, prevEnd)[0];
   var prev = figures(prevStart, prevEnd);
   var L = [];
-  L.push('# Life Diary report: ' + rangeLabel(start, end) + ' ' + year + ' (' + ui.period + ')', '');
+  L.push('# Life Diary report: ' + rangeLabel(start, end) + ' ' + year + ' (' + (ui.period === 'all' ? 'overall' : ui.period) + ')', '');
   L.push('## Instructions for Claude', '');
-  var per = ui.period, words = per === 'day' ? 220 : per === 'week' ? 420 : 520;
+  var per = ui.period, all = per === 'all', words = per === 'day' ? 220 : per === 'week' ? 420 : all ? 600 : 520;
+  var detailFrom = all ? (addDays(end, 1 - OVERALL_DETAIL_DAYS) > start ? addDays(end, 1 - OVERALL_DETAIL_DAYS) : start) : start;
   L.push('This is an export from my personal diary app. I already see my entries and the figures in the app, so do not repeat them back to me. ' +
     'What I want from you is analysis: what connects to what, what changed and why it might have, and what I could try.', '');
   L.push('Be encouraging and constructive. Start with what went well before what slipped, and present slips as things to work on, not as failures. ' +
     'Treat a missing log as a gap in the data, not a lapse on my part. Where the data shows effort, such as weighing portions or keeping up a habit, point it out. ' +
     'Stay honest: don\'t soften or skip a pattern that matters, but pair each concern with one practical thing I can do about it.', '');
-  L.push('- Start with a section called "In short": two or three sentences with the main takeaway of this ' + per + '. Open with something that went well.');
+  L.push('- Start with a section called "In short": two or three sentences with the main takeaway of ' + (all ? 'my whole diary so far' : 'this ' + per) + '. Open with something that went well.');
   if (per === 'day') {
     L.push('- Then a section called "How the day went": three to six sentences comparing this day with my usual days (see "The last 14 days" below). ' +
       'Say what was different and what may explain it, for example last night\'s sleep, activity and steps, meals and their timing, water, or sweets.');
@@ -1720,14 +1770,16 @@ function buildReport(attached) {
       'for example: "On the 3 nights under 7 hours, next-day mood averaged 2.7, against 4.0 after longer nights." Look in particular at: sleep and the next day\'s mood; ' +
       'activity and steps and that night\'s sleep and the next day\'s mood; late or heavy dinners (see "Last meal") and sleep; sweets, caffeine or alcohol, where they appear in meals or my own trackers, and sleep or mood; water; weekdays against weekends. ' +
       'Say how many days each point rests on, and mark weak or possibly coincidental patterns as such. Where the data shows no link, say so briefly instead of stretching. ' +
-      'If gaps in my logging limit the analysis, say in one line at the end what to log next ' + per + ' to fill them.');
-    L.push('- Then a section called "Changes": two to four bullet points comparing this ' + per + ' with the ' + (per === 'week' ? 'weeks' : 'months') + ' before (see "Recent ' + per + 's" below), with the numbers. List what improved first, then what slipped.');
+      'If gaps in my logging limit the analysis, say in one line at the end what to log ' + (all ? 'from now on' : 'next ' + per) + ' to fill them.');
+    if (all) L.push('- Then a section called "Trends": two to four bullet points on how things moved from my first weeks to the most recent ones (see "Month by month" below), with the numbers. List what improved first, then what slipped.');
+    else L.push('- Then a section called "Changes": two to four bullet points comparing this ' + per + ' with the ' + (per === 'week' ? 'weeks' : 'months') + ' before (see "Recent ' + per + 's" below), with the numbers. List what improved first, then what slipped.');
   }
-  L.push('- Then a section called "Things to try": one to three small, doable experiments for the next ' + (per === 'month' ? 'weeks' : per === 'week' ? 'week' : 'days') + ', each tied to something above. ' +
+  L.push('- Then a section called "Things to try": one to three small, doable experiments for the next ' + (per === 'month' || all ? 'weeks' : per === 'week' ? 'week' : 'days') + ', each tied to something above. ' +
     'Where possible, build on something that already works. Say what to log to see whether it worked.');
   L.push('- Keep the sections up to "Things to try" under about ' + words + ' words together. Plain, friendly language.');
   L.push('- Use only the data below. Do not invent numbers. With few days of data, call patterns tentative.');
   L.push('- Do not diagnose or give medical advice. If something looks worth raising with a doctor, say that in one sentence.');
+  if (all && detailFrom > start) L.push('- The "Day by day" table covers the whole diary, but the entries at the end are written out only for the last ' + OVERALL_DETAIL_DAYS + ' days (' + rangeLabel(detailFrom, end) + '). Base the nutrition estimate, the processed-food section and the calorie balance on those days, and say so.');
   if (attached.length) L.push('- Photos of some meals are attached; each meal below names its photo file. Use them to see what was eaten where the text says little.');
   if (isOn(KEYS.FOOD) && isOn(KEYS.MOOD)) {
     L.push('- I want to know whether sweets affect my mood. Spot sweets in the meals (desserts, chocolate, cake, ice cream, candy, sweet drinks and similar), from the text' +
@@ -1754,6 +1806,7 @@ function buildReport(attached) {
     L.push('- Then a section called "Calorie balance". Estimate the calories I burned: start from the resting energy under "About me", for everyday movement use the step count where one is logged (leaving out steps a logged activity already covers), and about 20% of it on days without steps (a mostly sitting day), and add each logged activity, estimated from its type, duration and my weight; where an activity has active kcal measured by a watch, use that number instead of estimating.' +
       (ui.period === 'day'
         ? ' Show a small table with rows: Eaten (the total from the nutrition estimate), Resting energy, Everyday movement, one row per logged activity, Total burned, and Balance (eaten minus burned, + for a surplus, − for a deficit).'
+        : all ? ' Show a small table with one row per week, columns: week, eaten, burned, balance (averages per day with meals logged; + for a surplus, − for a deficit), and a last row with the overall average.'
         : ' Show a small table with one row per day with meals logged, columns: day, eaten, burned, balance (+ for a surplus, − for a deficit), and a last row with the average.') +
       ' Where meals look incompletely logged, or the day is not over yet, say so instead of reading it as a deficit. End the section with this sentence: "' + NUTRITION_NOTE + '"');
   } else if (isOn(KEYS.FOOD)) {
@@ -1780,14 +1833,15 @@ function buildReport(attached) {
   recentContext(ui.period, start).forEach(function (l) { L.push(l); });
   L.push('## Figures calculated by the app', '');
   figureRows(ui.period, f).forEach(function (r) { L.push('- ' + r[0] + ': ' + r[1]); });
-  var prevRows = figureRows(ui.period, prev);
+  var prevRows = all ? [] : figureRows(ui.period, prev);
   if (prevRows.length) {
     L.push('', 'Previous ' + ui.period + ' (' + rangeLabel(prevStart, prevEnd) + '), for comparison:', '');
     prevRows.forEach(function (r) { L.push('- ' + r[0] + ': ' + r[1]); });
   }
 
   L.push('', '## Entries', '');
-  for (var iso = start; iso <= end; iso = addDays(iso, 1)) {
+  if (detailFrom > start) L.push('The last ' + OVERALL_DETAIL_DAYS + ' days only; earlier days are in the tables above.', '');
+  for (var iso = detailFrom; iso <= end; iso = addDays(iso, 1)) {
     var lines = reportDay(iso, attached);
     L.push('### ' + weekdayName(iso) + ' ' + dayMonth(iso), '');
     if (lines.length) lines.forEach(function (l) { L.push(l); }); else L.push('- No entries');
@@ -1831,6 +1885,17 @@ function dayTable(start, end) {
 /* What my usual looks like: the 14 days before a day, or the four weeks / three months before a period. */
 function recentContext(period, start) {
   var out = [];
+  if (period === 'all') {
+    var mrows = [];
+    for (var mo = start.slice(0, 7); mo <= todayIso().slice(0, 7); mo = addMonths(mo, 1)) {
+      var ms = monthStart(mo) < start ? start : monthStart(mo), me = monthEnd(mo) > todayIso() ? todayIso() : monthEnd(mo), mf = figures(ms, me);
+      mrows.push('| ' + [rangeLabel(ms, me), mf.sleepAvg == null ? '' : fmt1(mf.sleepAvg / 60), mf.moodAvg == null ? '' : fmt1(mf.moodAvg),
+        mf.stepsAvg == null ? '' : String(Math.round(mf.stepsAvg)), String(mf.activeDays), mf.waterAvg == null ? '' : fmt1(mf.waterAvg / 1000),
+        mf.weightChange == null ? '' : (mf.weightChange > 0 ? '+' : '') + fmt1(mf.weightChange)].join(' | ') + ' |');
+    }
+    return ['## Month by month', '', 'Averages per day with entries; weight change from first to last weigh-in.', '',
+      '| Month | Sleep (h) | Mood | Steps | Active days | Water (L) | Weight change (kg) |', '| --- | --- | --- | --- | --- | --- | --- |'].concat(mrows, ['']);
+  }
   if (period === 'day') {
     var from = addDays(start, -14), to = addDays(start, -1);
     out.push('## The last 14 days, for context', '', rangeLabel(from, to) + ':', '');
@@ -1946,7 +2011,7 @@ function viewTrackers() {
     '</section>';
 
   html += '<p class="cap">Your diary is stored on this device' + (Cloud.signedIn() ? ' and in your online account' : '') +
-    '. Version 0.15.1.</p>';
+    '. Version 0.16.</p>';
   return html + '</main>';
 }
 function accountCard() {
@@ -3117,6 +3182,7 @@ var Cloud = (function () {
 
 var actions = {
   tab: function (d) {
+    if (d.val === 'summary') { ui.period = 'day'; ui.anchor = todayIso(); }
     ui.tab = d.val;
     if (ui.showWeight) { ui.showWeight = false; leaveNav(); }
     if (d.val === 'history') ui.month = todayIso().slice(0, 7);

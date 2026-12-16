@@ -195,3 +195,7 @@ grant select on public.summary_jobs to authenticated;
 grant all on public.summary_jobs to service_role;
 create policy "Own summary jobs: read" on public.summary_jobs
   for select to authenticated using ((select auth.uid()) = user_id);
+
+-- v0.16: "Overall" summaries of the whole diary.
+alter table public.summaries drop constraint if exists summaries_period_check;
+alter table public.summaries add constraint summaries_period_check check (period in ('day', 'week', 'month', 'all'));

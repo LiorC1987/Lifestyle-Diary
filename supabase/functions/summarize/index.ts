@@ -111,7 +111,7 @@ Deno.serve(async (req) => {
   let body: { period?: string; start?: string; end?: string; report?: string; photos?: string[] };
   try { body = await req.json(); } catch (_) { return fail(400, "The request was not readable."); }
   const period = body.period, start = body.start, end = body.end, report = body.report;
-  if (!["day", "week", "month"].includes(String(period)) || !isDate(start) || !isDate(end)) return fail(400, "Missing period.");
+  if (!["day", "week", "month", "all"].includes(String(period)) || !isDate(start) || !isDate(end)) return fail(400, "Missing period.");
   if (typeof report !== "string" || !report.trim()) return fail(400, "The report is empty.");
   if (report.length > MAX_REPORT_CHARS) return fail(413, "This period is too long to summarize in one go.");
   const photos = (Array.isArray(body.photos) ? body.photos : [])
